@@ -2,6 +2,18 @@
 
 Sürüm `1.0`'a kadar `0.x` sürümlerinde bozucu değişiklikler **BOZUCU** etiketiyle işaretlenir.
 
+## 0.4.0 — 2026-12-13
+
+- Besleme (feed) sink'i: Telegram'ın yanında ikinci bir sink; ürün durumlarını kendi
+  outbox'ından (`feed_outbox`) alıcıya HTTP ile iletir. Yeni genel API: `FeedSink`,
+  `FeedConfig`, `FeedItem`, `FEED_MIGRATIONS`, `content_hash`.
+- Besleme isteğe bağlıdır: şemaya yalnızca `FEED_MIGRATIONS` migrate edilirse dokunulur;
+  kullanmayan retailer'lar için şema ve davranış değişmedi.
+- Teslim tek istekle, 500 zarfa ve 8 MiB'a kadar partiler hâlinde yapılır; hatada
+  2 sn'den 300 sn'ye üstel geri çekilmeyle yeniden denenir. Heartbeat (`{"envelopes": []}`)
+  en çok 10 dakikada bir gider (`FeedConfig.heartbeat_interval`).
+- `httpx>=0.27` artık açıkça bağımlılık olarak bildirilir.
+
 ## 0.3.0 — 2026-10-23
 
 - `VariantStock` ve `Notification.variants` (varsayılan boş): ürün düzeyindeki

@@ -5,6 +5,7 @@ PUBLIC = [
     "EventKind", "Notification", "VariantStock", "EventSource", "RetailerProfile", "NotifyConfig",
     "NotifyApp", "ExtraCommand", "MigrationSource", "NOTIFY_MIGRATIONS",
     "MigrationsMissingError", "migrate", "format_money", "NotifyStore", "contains",
+    "FeedConfig", "FeedItem", "FeedSink", "FEED_MIGRATIONS", "content_hash",
 ]
 
 
@@ -15,7 +16,7 @@ def test_genel_api_disa_aktarilir():
 
 
 def test_surum_tanimli():
-    assert monitor_notify.__version__ == "0.3.0"
+    assert monitor_notify.__version__ == "0.4.0"
 
 
 def test_contains_turkce_ve_buyuk_kucuk_harf_duyarsiz():

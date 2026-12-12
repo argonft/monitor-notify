@@ -10,7 +10,7 @@ yalnızca kodu paylaşır.
 ## Kurulum
 
 ```
-monitor-notify @ git+https://github.com/argonft/monitor-notify@v0.2.0
+monitor-notify @ git+https://github.com/argonft/monitor-notify@v0.4.0
 ```
 
 Geliştirirken: `pip install -e ../notify`
@@ -56,6 +56,55 @@ await check_event_source_contract(MyEventSource(pool))
 
 `/watch`, `/mute`, `/rules`, `/unwatch`, `/targets`, `/addtarget`, `/rmtarget`,
 `/chatid`, `/help`. Kanaldan bota forward edilen mesaj kanal id'sini verir.
+
+## Besleme (feed) sink'i
+
+Telegram'ın yanında ikinci bir sink: ürün durumlarını kendi outbox'ından (`feed_outbox`,
+Telegram kuyruğundan bağımsız) bir alıcıya HTTP ile iletir. İsteğe bağlıdır; şema
+yalnızca `FEED_MIGRATIONS` migrate edilirse oluşur.
+
+**Alıcı sözleşmesi.** `POST <url>/feeds/<source>`, `Authorization: Bearer <token>`,
+gövde `{"envelopes": [...]}`; istek başına en çok 500 zarf, başarıda 202. Zarf alanları:
+
+- `external_id`: ürün kimliği (1-200 karakter);
+- `kind`: `upsert`, `removed` ya da `snapshot`;
+- `observed_at`: saat dilimli zaman;
+- `payload`: `upsert` için zorunlu, `removed` için yok; `snapshot` için
+  `{"external_ids": [...]}` (canlı ürünlerin tam listesi).
+
+`{"envelopes": []}` bir heartbeat'tir: "izleyici yaşıyor" demektir.
+
+**Ürün başına son durum.** Outbox'ta her ürün tek satırdır; yeni durum eskinin üstüne
+yazılır ve satıra yeni bir `seq` verilir. Teslim, gönderilen `seq` hâlâ satırdaki `seq`
+ise işaretlenir; uçuştayken değişen ürün teslim edilmiş sayılmaz, son haliyle yeniden
+gider. `enqueue` yalnızca değişen, yeni ya da kaldırılan ürünler için çağrılmalıdır
+(`content_hash` ve `outbox.hashes()` ile karşılaştır).
+
+**Yeniden deneme.** Aynı anda tek istek uçuştadır. Başarısız teslimde bekleme 2 sn'den
+başlar, ikiye katlanır, 300 sn'de durur; başarı sıfırlar. Her denemede kuyruk yeniden
+okunur. Hatalar yalnızca loglanır, döngüyü durdurmaz. Heartbeat, son başarılı istekten
+bu yana `heartbeat_interval` (varsayılan 600 sn) geçmediyse istek atmadan düşer.
+
+```python
+from monitor_notify import (
+    FEED_MIGRATIONS, NOTIFY_MIGRATIONS, FeedConfig, FeedItem, FeedSink, MigrationSource, migrate,
+)
+
+await migrate(
+    pool, NOTIFY_MIGRATIONS, FEED_MIGRATIONS, MigrationSource(prefix="", directory=MY_MIGRATIONS)
+)
+
+sink = FeedSink(
+    pool=pool,
+    config=FeedConfig(url="https://alici.example", token=TOKEN, source="shop"),
+)
+async with sink.running():
+    while True:
+        known = await sink.outbox.hashes()  # external_id -> content_hash
+        await sink.outbox.enqueue([FeedItem("p-1", "upsert", now, {"name": "Ürün"})])
+        sink.request_heartbeat()  # tur sağlıklı bittiğinde
+        await asyncio.sleep(60)
+```
 
 ## Test
 
