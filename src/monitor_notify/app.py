@@ -38,6 +38,10 @@ class Dispatcher(Protocol):
     async def run_once(self) -> int: ...
 
 
+class AdminNotifier(Protocol):
+    async def send(self, chat_id: int, message: str) -> bool: ...
+
+
 async def register_targets(store: TargetStore, config: NotifyConfig) -> None:
     """Yapılandırmadaki admin ve kanal hedeflerini yazar.
 
@@ -120,6 +124,25 @@ class NotifyApp:
         self._config = config
         self._extras = validate_extra_commands(extra_commands)
         self.store = NotifyStore(pool)
+        self._notifier: AdminNotifier | None = None
+
+    async def alert_admins(self, text: str) -> int:
+        """Yönetici sohbetlerine düz metin gönderir; ulaşan sohbet sayısını döner.
+
+        Yalnızca ``running()`` içinde kullanılabilir (bot o zaman kuruludur). Gönderim
+        hatası istisna fırlatmaz, sayılmaz.
+
+        Raises:
+            RuntimeError: Uygulama çalışmıyorsa.
+        """
+        notifier = self._notifier
+        if notifier is None:
+            raise RuntimeError("NotifyApp çalışmıyor; alert_admins yalnızca running() içinde.")
+        sent = 0
+        for chat_id in await self.store.list_admin_chats():
+            if await notifier.send(chat_id, text):
+                sent += 1
+        return sent
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator[NotifyApp]:
@@ -146,17 +169,16 @@ class NotifyApp:
             max_per_cycle=self._config.max_per_cycle,
         )
 
-        async def alert_admins(error: Exception) -> None:
-            text = stuck_alert(error, failures=STUCK_THRESHOLD)
-            for chat_id in await self.store.list_admin_chats():
-                await notifier.send(chat_id, text)
+        async def alert_stuck(error: Exception) -> None:
+            await self.alert_admins(stuck_alert(error, failures=STUCK_THRESHOLD))
 
         await application.initialize()
         await application.start()
         await application.updater.start_polling(drop_pending_updates=True)
+        self._notifier = notifier
         task = asyncio.create_task(
             run_outbox_loop(
-                dispatcher, self._config.poll_interval_seconds, on_stuck=alert_admins
+                dispatcher, self._config.poll_interval_seconds, on_stuck=alert_stuck
             ),
             name="notifier",
         )
@@ -165,6 +187,7 @@ class NotifyApp:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            self._notifier = None
             await application.updater.stop()
             await application.stop()
             await application.shutdown()
