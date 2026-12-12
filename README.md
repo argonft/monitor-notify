@@ -85,6 +85,12 @@ başlar, ikiye katlanır, 300 sn'de durur; başarı sıfırlar. Her denemede kuy
 okunur. Hatalar yalnızca loglanır, döngüyü durdurmaz. Heartbeat, son başarılı istekten
 bu yana `heartbeat_interval` (varsayılan 600 sn) geçmediyse istek atmadan düşer.
 
+**Reddedilen zarf.** Alıcı bir partiyi 422/413 ile reddederse parti yarıya bölünür; tek
+başına yine reddedilen zarf ayrılır (teslim edilmiş sayılır) ve ERROR loglanır. Ayrılan
+her zarf için isteğe bağlı `on_set_aside(external_id, kind, status)` async geri çağırımı
+çalışır (`FeedSink(..., on_set_aside=...)`); alıcı her şeyi reddettiğinde (sözleşme
+kayması) admin'e uyarı göndermek içindir. Geri çağırımın hatası teslimi durdurmaz.
+
 ```python
 from monitor_notify import (
     FEED_MIGRATIONS, NOTIFY_MIGRATIONS, FeedConfig, FeedItem, FeedSink, MigrationSource, migrate,

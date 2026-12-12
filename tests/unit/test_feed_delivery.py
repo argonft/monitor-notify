@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -348,3 +349,71 @@ async def test_sink_dongusu_cikista_durur():
         sink.request_heartbeat()
     assert task.done()
     assert [t for t in asyncio.all_tasks() if t.get_name() == "feed" and not t.done()] == []
+
+
+async def test_ayrilan_zarf_geri_cagirimla_bildirilir():
+    outbox = FakeOutbox([envelope("p-1", seq=1), envelope("p-2", seq=2)])
+    _, handler = reject_when('"p-2"', 422)
+    calls: list[tuple[str, str, int]] = []
+
+    async def on_set_aside(external_id: str, kind: str, status: int) -> None:
+        calls.append((external_id, kind, status))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    dispatcher = FeedDispatcher(outbox, client, CONFIG, on_set_aside=on_set_aside)
+    while outbox.items:
+        await dispatcher.run_once()
+    assert calls == [("p-2", "upsert", 422)]
+
+
+async def test_geri_cagirim_hatasi_teslimi_durdurmaz(caplog):
+    outbox = FakeOutbox([envelope("p-1", seq=1), envelope("p-2", seq=2)])
+    _, handler = reject_when('"p-1"', 413)
+
+    async def on_set_aside(external_id: str, kind: str, status: int) -> None:
+        raise RuntimeError("bozuk")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    dispatcher = FeedDispatcher(outbox, client, CONFIG, on_set_aside=on_set_aside)
+    with caplog.at_level(logging.ERROR, logger="monitor_notify.feed.delivery"):
+        sent = await dispatcher.run_once()
+    assert outbox.marked == ["p-1", "p-2"] and sent == 1
+    assert any("geri çağırım" in r.getMessage() for r in caplog.records)
+
+
+class OneRowPool(FakePool):
+    """İlk okumada tek bekleyen satır döndüren havuz."""
+
+    def __init__(self) -> None:
+        self.rows = [
+            {
+                "external_id": "p-9",
+                "kind": "upsert",
+                "payload": '{"v": 1}',
+                "observed_at": datetime(2026, 12, 13, tzinfo=timezone.utc),
+                "seq": 1,
+            }
+        ]
+
+    async def fetch(self, *args, **kwargs):
+        rows, self.rows = self.rows, []
+        return rows
+
+
+async def test_sink_ayirma_geri_cagirimini_iletir():
+    calls: list[tuple[str, str, int]] = []
+    seen = asyncio.Event()
+
+    async def on_set_aside(external_id: str, kind: str, status: int) -> None:
+        calls.append((external_id, kind, status))
+        seen.set()
+
+    sink = FeedSink(
+        pool=OneRowPool(),
+        config=CONFIG,
+        transport=httpx.MockTransport(lambda request: httpx.Response(422)),
+        on_set_aside=on_set_aside,
+    )
+    async with sink.running():
+        await asyncio.wait_for(seen.wait(), timeout=2)
+    assert calls == [("p-9", "upsert", 422)]

@@ -35,6 +35,11 @@ class FeedDeliveryError(RuntimeError):
         self.envelopes = envelopes
 
 
+#: Ayrılan zarfı çağırana bildirir: ``(external_id, kind, HTTP durumu)``. Alıcı her şeyi
+#: reddediyorsa (sözleşme kayması) yalnızca ERROR logu kalmasın, çağıran uyarı verebilsin.
+SetAsideCallback = Callable[[str, str, int], Awaitable[None]]
+
+
 class OutboxPort(Protocol):
     async def pending(self, limit: int, max_bytes: int) -> list[PendingEnvelope]: ...
 
@@ -53,8 +58,10 @@ class FeedDispatcher:
         config: FeedConfig,
         *,
         clock: Callable[[], float] = time.monotonic,
+        on_set_aside: SetAsideCallback | None = None,
     ) -> None:
         self._outbox = outbox
+        self._on_set_aside = on_set_aside
         self._client = client
         self._config = config
         self._clock = clock
@@ -87,15 +94,18 @@ class FeedDispatcher:
                 if len(batch) > 1:
                     self._limit = len(batch) // 2
                 else:
-                    await self._set_aside(batch[0], error.status)
+                    await self._set_aside(batch[0], error.status or 0)
                 continue
             await self._outbox.mark_delivered(batch)
             self._limit = self._config.batch_size
             self._heartbeat_requested = False
             return len(batch)
 
-    async def _set_aside(self, envelope: PendingEnvelope, status: int | None) -> None:
-        """Alıcının kabul etmediği tek zarfı teslim edilmiş işaretler; gövdeyi loglamaz."""
+    async def _set_aside(self, envelope: PendingEnvelope, status: int) -> None:
+        """Alıcının kabul etmediği tek zarfı teslim edilmiş işaretler; gövdeyi loglamaz.
+
+        ``on_set_aside`` verildiyse işaretlemeden sonra çağrılır; hatası teslimi durdurmaz.
+        """
         try:
             kind = json.loads(envelope.body).get("kind", "?")
         except ValueError:
@@ -107,6 +117,16 @@ class FeedDispatcher:
             kind,
         )
         await self._outbox.mark_delivered([envelope])
+        if self._on_set_aside is None:
+            return
+        try:
+            await self._on_set_aside(envelope.external_id, str(kind), status)
+        except Exception as error:
+            logger.error(
+                "Ayrılan zarf için geri çağırım başarısız: external_id=%s [%s]",
+                envelope.external_id,
+                type(error).__name__,
+            )
 
     async def _heartbeat(self) -> None:
         if not self._heartbeat_due():

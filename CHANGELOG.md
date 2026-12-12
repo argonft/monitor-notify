@@ -13,6 +13,9 @@ Sürüm `1.0`'a kadar `0.x` sürümlerinde bozucu değişiklikler **BOZUCU** eti
   2 sn'den 300 sn'ye üstel geri çekilmeyle yeniden denenir. Heartbeat (`{"envelopes": []}`)
   en çok 10 dakikada bir gider (`FeedConfig.heartbeat_interval`).
 - `httpx>=0.27` artık açıkça bağımlılık olarak bildirilir.
+- `FeedSink` ve `FeedDispatcher` isteğe bağlı `on_set_aside(external_id, kind, status)`
+  async geri çağırımını alır: alıcının sürekli reddettiği (422/413) ve ayrılan her zarfta
+  çağrılır; çağıran admin'i uyarabilir. Geri çağırımın hatası teslimi durdurmaz.
 
 ## 0.3.0 — 2026-10-23
 
