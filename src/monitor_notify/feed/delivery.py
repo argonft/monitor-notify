@@ -7,6 +7,7 @@ bir partinin ürünü bu arada değiştiyse son hali gider.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -18,6 +19,11 @@ from .config import FeedConfig
 from .outbox import PendingEnvelope
 
 logger = logging.getLogger(__name__)
+
+
+#: Aynı isteğin yeniden denenmesiyle asla düzelmeyen yanıtlar: alıcı gövdeyi bütün olarak
+#: doğrular, bu yüzden tek bozuk (422) ya da aşırı büyük (413) zarf partiyi sonsuza dek tıkar.
+_REJECTED_STATUSES = frozenset({413, 422})
 
 
 class FeedDeliveryError(RuntimeError):
@@ -54,22 +60,53 @@ class FeedDispatcher:
         self._clock = clock
         self._heartbeat_requested = False
         self._last_success: float | None = None
+        self._limit = config.batch_size
 
     def request_heartbeat(self) -> None:
         """Heartbeat ister; ``run_once`` yalnızca aralık dolduysa gönderir."""
         self._heartbeat_requested = True
 
     async def run_once(self) -> int:
-        """Bir parti (ya da heartbeat) gönderir; gönderilen zarf sayısını döner."""
-        batch = await self._outbox.pending(self._config.batch_size, self._config.max_batch_bytes)
-        if not batch:
-            if self._heartbeat_requested:
-                await self._heartbeat()
-            return 0
-        await self._post("[" + ",".join(e.body for e in batch) + "]", len(batch))
-        await self._outbox.mark_delivered(batch)
-        self._heartbeat_requested = False
-        return len(batch)
+        """Bir parti (ya da heartbeat) gönderir; gönderilen zarf sayısını döner.
+
+        Alıcı partiyi 422/413 ile reddederse parti yarıya indirilip hemen yeniden denenir;
+        tek zarfa inip yine reddedilen zarf ayrılır (teslim edilmiş işaretlenir, ERROR
+        loglanır) ve sıradakine geçilir. Başarı parti boyutunu yapılandırılana döndürür.
+        """
+        while True:
+            batch = await self._outbox.pending(self._limit, self._config.max_batch_bytes)
+            if not batch:
+                if self._heartbeat_requested:
+                    await self._heartbeat()
+                return 0
+            try:
+                await self._post("[" + ",".join(e.body for e in batch) + "]", len(batch))
+            except FeedDeliveryError as error:
+                if error.status not in _REJECTED_STATUSES:
+                    raise
+                if len(batch) > 1:
+                    self._limit = len(batch) // 2
+                else:
+                    await self._set_aside(batch[0], error.status)
+                continue
+            await self._outbox.mark_delivered(batch)
+            self._limit = self._config.batch_size
+            self._heartbeat_requested = False
+            return len(batch)
+
+    async def _set_aside(self, envelope: PendingEnvelope, status: int | None) -> None:
+        """Alıcının kabul etmediği tek zarfı teslim edilmiş işaretler; gövdeyi loglamaz."""
+        try:
+            kind = json.loads(envelope.body).get("kind", "?")
+        except ValueError:
+            kind = "?"
+        logger.error(
+            "Besleme zarfı alıcı tarafından reddedildi (HTTP %s) ve atlandı: external_id=%s kind=%s",
+            status,
+            envelope.external_id,
+            kind,
+        )
+        await self._outbox.mark_delivered([envelope])
 
     async def _heartbeat(self) -> None:
         if not self._heartbeat_due():
@@ -120,7 +157,9 @@ async def run_feed_loop(
         except Exception as error:
             status = error.status if isinstance(error, FeedDeliveryError) else None
             count = error.envelopes if isinstance(error, FeedDeliveryError) else 0
-            logger.warning(
+            level = logging.ERROR if status == 401 else logging.WARNING
+            logger.log(
+                level,
                 "Besleme gönderilemedi (HTTP %s, %d zarf); %.0f sn sonra yeniden denenecek. [%s]",
                 status if status is not None else "-",
                 count,

@@ -1,6 +1,7 @@
 """Besleme teslimi: tek istek, geri çekilme, heartbeat ve sink yaşam döngüsü."""
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 
 import httpx
@@ -27,8 +28,10 @@ class FakeOutbox:
     def __init__(self, items: list[PendingEnvelope] | None = None) -> None:
         self.items = list(items or [])
         self.marked: list[str] = []
+        self.limits: list[int] = []
 
     async def pending(self, limit: int, max_bytes: int) -> list[PendingEnvelope]:
+        self.limits.append(limit)
         return self.items[:limit]
 
     async def mark_delivered(self, sent) -> None:
@@ -186,6 +189,90 @@ async def test_basarili_parti_heartbeat_araligini_sifirlar():
     dispatcher.request_heartbeat()
     await dispatcher.run_once()  # t0+11 dk: son başarıdan 3 dk geçti, istek yok
     assert len(recorder.requests) == 2
+
+
+def reject_when(marker: str, status: int):
+    """Gövdesinde ``marker`` geçen her isteği ``status`` ile reddeden, kalanı kabul eden taşıma."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if marker.encode() in request.content:
+            return httpx.Response(status, text="gizli-govde")
+        return httpx.Response(202)
+
+    return requests, handler
+
+
+def make_with(outbox: FakeOutbox, handler):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return FeedDispatcher(outbox, client, CONFIG)
+
+
+async def test_surekli_422_alan_zarf_ayrilir_digerleri_teslim_edilir(caplog):
+    outbox = FakeOutbox(
+        [envelope("p-1", seq=1), envelope("p-2", seq=2), envelope("p-3", seq=3)]
+    )
+    requests, handler = reject_when('"p-2"', 422)
+    dispatcher = make_with(outbox, handler)
+    with caplog.at_level(logging.ERROR, logger="monitor_notify.feed.delivery"):
+        total = 0
+        while outbox.items:
+            total += await dispatcher.run_once()
+    assert sorted(outbox.marked) == ["p-1", "p-2", "p-3"]
+    assert total == 2  # p-2 gönderilmedi, yalnızca ayrıldı
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    text = errors[0].getMessage()
+    assert "p-2" in text and "upsert" in text
+    assert "s3cret" not in text and "gizli-govde" not in text and '"v"' not in text
+
+
+async def test_tek_zarflik_413_ayrilir_ve_sonraki_urune_gecilir():
+    outbox = FakeOutbox([envelope("dev", seq=1), envelope("p-2", seq=2)])
+    requests, handler = reject_when('"dev"', 413)
+    dispatcher = make_with(outbox, handler)
+    sent = await dispatcher.run_once()
+    assert outbox.marked == ["dev", "p-2"] and sent == 1
+
+
+async def test_partide_422_yarilanir_basarida_boyut_geri_gelir():
+    outbox = FakeOutbox([envelope(f"p-{i}", seq=i) for i in range(1, 9)])
+    requests, handler = reject_when('"p-2"', 422)
+    dispatcher = make_with(outbox, handler)
+    first = await dispatcher.run_once()  # 8 -> 4 -> 2 -> 1: p-1 kabul edilir
+    assert first == 1
+    sizes = [len(json.loads(r.content)["envelopes"]) for r in requests]
+    assert sizes == [8, 4, 2, 1]
+    assert outbox.limits == [500, 4, 2, 1]
+    await dispatcher.run_once()
+    assert outbox.limits[4] == 500  # başarıdan sonra yapılandırılan boyut
+
+
+async def test_401_asla_ayrilmaz_ve_error_loglanir(caplog):
+    outbox = FakeOutbox([envelope("p-1")])
+    dispatcher = make(outbox, Recorder(401))
+    for _ in range(3):
+        with pytest.raises(FeedDeliveryError) as info:
+            await dispatcher.run_once()
+        assert info.value.status == 401
+    assert outbox.marked == [] and len(outbox.items) == 1
+
+    sleeps, sleep = recording_sleep(1)
+    with caplog.at_level(logging.ERROR, logger="monitor_notify.feed.delivery"):
+        with pytest.raises(Boom):
+            await run_feed_loop(dispatcher, CONFIG, sleep=sleep)
+    assert any(r.levelno == logging.ERROR and "401" in r.getMessage() for r in caplog.records)
+    assert outbox.marked == []
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+async def test_gecici_hatalarda_zarf_ayrilmaz(status):
+    outbox = FakeOutbox([envelope("p-1")])
+    dispatcher = make(outbox, Recorder(status))
+    with pytest.raises(FeedDeliveryError):
+        await dispatcher.run_once()
+    assert outbox.marked == [] and outbox.limits == [500]
 
 
 class Boom(Exception):
