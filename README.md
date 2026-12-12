@@ -96,7 +96,8 @@ göndermek içindir. Geri çağırımın hatası teslimi durdurmaz.
 
 ```python
 from monitor_notify import (
-    FEED_MIGRATIONS, NOTIFY_MIGRATIONS, FeedConfig, FeedItem, FeedSink, MigrationSource, migrate,
+    FEED_MIGRATIONS, NOTIFY_MIGRATIONS, FeedConfig, FeedItem, FeedSink, MigrationSource,
+    content_hash, migrate,
 )
 
 await migrate(
@@ -109,8 +110,16 @@ sink = FeedSink(
 )
 async with sink.running():
     while True:
-        known = await sink.outbox.hashes()  # external_id -> content_hash
-        await sink.outbox.enqueue([FeedItem("p-1", "upsert", now, {"name": "Ürün"})])
+        products = await scrape()  # external_id -> payload (canlı ürünler)
+        now = datetime.now(timezone.utc)
+        known = await sink.outbox.hashes()  # external_id -> content_hash (canlı satırlar)
+        changed = [
+            FeedItem(external_id, "upsert", now, payload)
+            for external_id, payload in products.items()
+            if known.get(external_id) != content_hash(payload)  # yeni ya da değişen
+        ]
+        removed = [FeedItem(external_id, "removed", now) for external_id in known.keys() - products]
+        await sink.outbox.enqueue(changed + removed)  # değişmeyen ürün yazılmaz
         sink.request_heartbeat()  # tur sağlıklı bittiğinde
         await asyncio.sleep(60)
 ```
