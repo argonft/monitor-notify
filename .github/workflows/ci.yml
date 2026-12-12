@@ -46,3 +46,4 @@ jobs:
         run: |
           python -m build --wheel
           unzip -l dist/*.whl | grep "monitor_notify/store/migrations/001_rules_targets.sql"
+          unzip -l dist/*.whl | grep "monitor_notify/feed/migrations/001_feed_outbox.sql"

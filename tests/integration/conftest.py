@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from monitor_notify.feed import FEED_MIGRATIONS
 from monitor_notify.store.migrate import NOTIFY_MIGRATIONS, migrate
 from monitor_notify.store.notify_store import NotifyStore
 
@@ -43,3 +44,10 @@ async def pool(clean_pool):
 @pytest_asyncio.fixture
 async def store(pool) -> NotifyStore:
     return NotifyStore(pool)
+
+
+@pytest_asyncio.fixture
+async def feed_pool(clean_pool):
+    """Bildirim ve besleme migration'ları uygulanmış veritabanı."""
+    await migrate(clean_pool, NOTIFY_MIGRATIONS, FEED_MIGRATIONS)
+    return clean_pool
