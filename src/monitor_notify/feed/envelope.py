@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Final, Literal
 
 #: Anlık görüntü satırının ``external_id``'si; bir ürün kimliği olamaz.
@@ -16,14 +18,28 @@ SNAPSHOT_KEY: Final = "*snapshot*"
 MAX_EXTERNAL_ID_LENGTH: Final = 200
 
 
-def jsonb_safe(value: Any) -> Any:
-    """JSONB'nin kabul etmediği değerleri temizler.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
-    Metinlerden ve anahtarlardan NUL silinir; NaN ve sonsuz sayılar ``None`` olur.
-    Sözlük, liste ve demetler iç içe taranır, diğer değerler olduğu gibi döner.
+
+def _decimal(value: Decimal) -> int | float | None:
+    """Decimal'i JSON sayısına çevirir: tam sayıysa int, değilse float, sonsuz/NaN ise None."""
+    if not value.is_finite():
+        return None
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def jsonb_safe(value: Any) -> Any:
+    """JSONB'nin ve UTF-8'in kabul etmediği değerleri temizler.
+
+    Metinlerden ve anahtarlardan NUL silinir, tek başına kalmış vekil (surrogate)
+    karakterler U+FFFD olur; NaN ve sonsuz sayılar ``None`` olur; Decimal bir JSON
+    sayısına çevrilir. Sözlük, liste ve demetler iç içe taranır, diğer değerler
+    olduğu gibi döner.
     """
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _LONE_SURROGATE.sub("\ufffd", value.replace("\x00", ""))
+    if isinstance(value, Decimal):
+        return _decimal(value)
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, Mapping):

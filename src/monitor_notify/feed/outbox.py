@@ -109,7 +109,8 @@ class FeedOutbox:
     async def enqueue(self, items: Sequence[FeedItem]) -> int:
         """Ürün durumlarını yazar; aynı kimlik tekrarlanırsa sonuncusu geçerlidir.
 
-        Her yazım satıra yeni bir ``seq`` verir ve teslim işaretini temizler.
+        Her yazım satıra yeni bir ``seq`` verir ve teslim işaretini temizler; bu yüzden
+        çağıran yalnızca değişen, yeni ya da kaldırılan ürünleri vermelidir.
         Yazılan ürün sayısını döner.
         """
         latest = {item.external_id: item for item in items}

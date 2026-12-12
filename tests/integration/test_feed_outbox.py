@@ -1,6 +1,7 @@
 """Besleme outbox'ı: ürün başına son durum, içerik özeti, teslim sırası."""
 import json
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 import pytest_asyncio
@@ -158,3 +159,18 @@ async def test_zarf_observed_at_saat_dilimiyle_ve_removed_payloadsiz_yazilir(out
 async def test_besleme_migrationi_ayri_onekle_izlenir(clean_pool):
     applied = await migrate(clean_pool, NOTIFY_MIGRATIONS, FEED_MIGRATIONS)
     assert "feed/001_feed_outbox.sql" in applied
+
+
+async def test_vekil_karakter_ve_decimal_iceren_payload_yazilir(outbox):
+    payload = {"d": "a\ud800b", "p": Decimal("12.50"), "n": Decimal("3")}
+    await outbox.enqueue([FeedItem("p-1", "upsert", NOW, payload)])
+    [row] = await outbox.pending(500, 8 * MIB)
+    assert json.loads(row.body)["payload"] == {"d": "a�b", "p": 12.5, "n": 3}
+    assert (await outbox.hashes())["p-1"] == content_hash(payload)
+
+
+async def test_bir_bozuk_urun_251_urunluk_toplu_yazimda_digerlerini_dusurmez(outbox):
+    items = [FeedItem(f"p-{n:03d}", "upsert", NOW, {"n": n}) for n in range(251)]
+    items[100] = FeedItem("p-100", "upsert", NOW, {"d": "\ud800", "p": Decimal("1.5")})
+    assert await outbox.enqueue(items) == 251
+    assert len(await outbox.pending(1000, 8 * MIB)) == 251

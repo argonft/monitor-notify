@@ -1,5 +1,6 @@
 """Besleme zarfı: içerik özeti, JSONB temizliği ve FeedItem doğrulaması."""
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 
@@ -56,3 +57,21 @@ def test_bos_ya_da_cok_uzun_kimlik_reddedilir():
 def test_nul_iceren_kimlik_reddedilir():
     with pytest.raises(ValueError):
         FeedItem("p\x00-1", "upsert", NOW, {"x": 1})
+
+
+def test_jsonb_safe_tek_basina_vekil_karakteri_degistirir():
+    assert jsonb_safe({"a\ud800": "b\udc00c"}) == {"a�": "b�c"}
+
+
+def test_jsonb_safe_decimal_i_json_sayisina_cevirir():
+    assert jsonb_safe([Decimal("2"), Decimal("1.50"), Decimal("NaN"), Decimal("Infinity")]) == [
+        2,
+        1.5,
+        None,
+        None,
+    ]
+
+
+def test_icerik_ozeti_vekil_ve_decimal_icerende_hata_vermez():
+    digest = content_hash({"d": "x\ud800", "p": Decimal("9.99")})
+    assert digest == content_hash({"d": "x�", "p": 9.99})
