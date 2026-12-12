@@ -165,3 +165,43 @@ def test_takilma_uyarisi_ic_ayrinti_sizdirmaz():
     assert "ValueError" in text
     assert "hunter2" not in text
     assert "30" in text
+
+
+class AdminPool:
+    """Yönetici sohbetlerini döndüren sahte havuz."""
+
+    async def fetch(self, *args, **kwargs):
+        return [{"chat_id": 1}, {"chat_id": 2}]
+
+
+class RecordingNotifier:
+    def __init__(self, *results: bool) -> None:
+        self.sent: list[tuple[int, str]] = []
+        self.results = list(results)
+
+    async def send(self, chat_id, message) -> bool:
+        self.sent.append((chat_id, message))
+        return self.results.pop(0) if self.results else True
+
+
+def admin_app() -> NotifyApp:
+    return NotifyApp(
+        pool=AdminPool(),
+        profile=RetailerProfile(name="shop.example"),
+        source=None,
+        config=NotifyConfig(bot_token="t:t", admin_chat_id=1),
+    )
+
+
+async def test_calismiyorken_admin_uyarisi_hata_verir():
+    with pytest.raises(RuntimeError):
+        await admin_app().alert_admins("merhaba")
+
+
+async def test_admin_uyarisi_butun_yonetici_sohbetlerine_gider():
+    app = admin_app()
+    notifier = RecordingNotifier(True, False)
+    app._notifier = notifier
+    sent = await app.alert_admins("merhaba")
+    assert notifier.sent == [(1, "merhaba"), (2, "merhaba")]
+    assert sent == 1

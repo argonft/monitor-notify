@@ -1,12 +1,13 @@
 [project]
 name = "monitor-notify"
-version = "0.3.0"
+version = "0.4.0"
 description = "Stok ve fiyat takip botları için paylaşılan Telegram bildirim katmanı"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
     "asyncpg>=0.29",
+    "httpx>=0.27",
     "python-telegram-bot>=21.0",
 ]
 
@@ -30,6 +31,7 @@ where = ["src"]
 # `pip install .` ile kurulan imajda klasör boş kalır.
 [tool.setuptools.package-data]
 "monitor_notify.store" = ["migrations/*.sql"]
+"monitor_notify.feed" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
