@@ -26,6 +26,20 @@ logger = logging.getLogger(__name__)
 _REJECTED_STATUSES = frozenset({413, 422})
 
 
+#: Kendiliğinden düzelebilen 4xx'ler; kalan 4xx (401, 403, 404 gibi) yapılandırma
+#: hatasıdır, insan müdahalesi ister.
+_TRANSIENT_CLIENT_STATUSES = frozenset({408, 429})
+
+
+def _log_level(status: int | None) -> int:
+    """Teslim hatasının log düzeyi: kalıcı 4xx ERROR, geri kalan WARNING."""
+    if status is None or not 400 <= status < 500:
+        return logging.WARNING
+    if status in _TRANSIENT_CLIENT_STATUSES or status in _REJECTED_STATUSES:
+        return logging.WARNING
+    return logging.ERROR
+
+
 class FeedDeliveryError(RuntimeError):
     """Teslim başarısız; mesaj token'ı ve yanıt gövdesini asla taşımaz."""
 
@@ -175,16 +189,19 @@ async def run_feed_loop(
         try:
             sent = await dispatcher.run_once()
         except Exception as error:
+            delivery = isinstance(error, FeedDeliveryError)
             status = error.status if isinstance(error, FeedDeliveryError) else None
             count = error.envelopes if isinstance(error, FeedDeliveryError) else 0
-            level = logging.ERROR if status == 401 else logging.WARNING
             logger.log(
-                level,
+                _log_level(status),
                 "Besleme gönderilemedi (HTTP %s, %d zarf); %.0f sn sonra yeniden denenecek. [%s]",
                 status if status is not None else "-",
                 count,
                 backoff,
                 type(error).__name__,
+                # FeedDeliveryError token ve gövde taşımaz, izi gereksiz; beklenmeyen hata
+                # (veritabanı, kod hatası) ise izsiz teşhis edilemez.
+                exc_info=not delivery,
             )
             await sleep(backoff)
             backoff = min(backoff * 2, config.max_backoff_seconds)

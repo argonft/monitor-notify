@@ -417,3 +417,50 @@ async def test_sink_ayirma_geri_cagirimini_iletir():
     async with sink.running():
         await asyncio.wait_for(seen.wait(), timeout=2)
     assert calls == [("p-9", "upsert", 422)]
+
+
+async def test_beklenmeyen_hata_izle_birlikte_loglanir(caplog):
+    dispatcher = ScriptedDispatcher([RuntimeError("veritabani"), 0])
+    _, sleep = recording_sleep(1)
+    with caplog.at_level(logging.WARNING, logger="monitor_notify.feed.delivery"):
+        with pytest.raises(Boom):
+            await run_feed_loop(dispatcher, CONFIG, sleep=sleep)
+    (record,) = [r for r in caplog.records if "gönderilemedi" in r.getMessage()]
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+
+
+async def test_teslim_hatasi_izsiz_loglanir(caplog):
+    dispatcher = ScriptedDispatcher([FeedDeliveryError("hata", status=503), 0])
+    _, sleep = recording_sleep(1)
+    with caplog.at_level(logging.WARNING, logger="monitor_notify.feed.delivery"):
+        with pytest.raises(Boom):
+            await run_feed_loop(dispatcher, CONFIG, sleep=sleep)
+    (record,) = [r for r in caplog.records if "gönderilemedi" in r.getMessage()]
+    assert not record.exc_info
+
+
+@pytest.mark.parametrize(
+    ("status", "level"),
+    [
+        (400, logging.ERROR),
+        (401, logging.ERROR),
+        (403, logging.ERROR),
+        (404, logging.ERROR),
+        (408, logging.WARNING),
+        (413, logging.WARNING),
+        (422, logging.WARNING),
+        (429, logging.WARNING),
+        (500, logging.WARNING),
+        (503, logging.WARNING),
+        (None, logging.WARNING),
+    ],
+)
+async def test_kalici_4xx_error_digerleri_warning_loglanir(caplog, status, level):
+    dispatcher = ScriptedDispatcher([FeedDeliveryError("hata", status=status), 0])
+    _, sleep = recording_sleep(1)
+    with caplog.at_level(logging.WARNING, logger="monitor_notify.feed.delivery"):
+        with pytest.raises(Boom):
+            await run_feed_loop(dispatcher, CONFIG, sleep=sleep)
+    (record,) = [r for r in caplog.records if "gönderilemedi" in r.getMessage()]
+    assert record.levelno == level
+
