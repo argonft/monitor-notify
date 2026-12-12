@@ -91,8 +91,10 @@ class FeedDispatcher:
         """Bir parti (ya da heartbeat) gönderir; gönderilen zarf sayısını döner.
 
         Alıcı partiyi 422/413 ile reddederse parti yarıya indirilip hemen yeniden denenir;
-        tek zarfa inip yine reddedilen zarf ayrılır (teslim edilmiş işaretlenir, ERROR
-        loglanır) ve sıradakine geçilir. Başarı parti boyutunu yapılandırılana döndürür.
+        tek zarfa inip yine reddedilen zarf, alıcı boş partiyi kabul ediyorsa ayrılır
+        (teslim edilmiş işaretlenir, ERROR loglanır) ve sıradakine geçilir. Boş partiyi de
+        reddeden alıcı bozuktur: hiçbir şey ayrılmaz, hata fırlatılır (geri çekilme).
+        Başarı parti boyutunu yapılandırılana döndürür.
         """
         while True:
             batch = await self._outbox.pending(self._limit, self._config.max_batch_bytes)
@@ -108,12 +110,35 @@ class FeedDispatcher:
                 if len(batch) > 1:
                     self._limit = len(batch) // 2
                 else:
+                    await self._probe_receiver(error)
                     await self._set_aside(batch[0], error.status or 0)
                 continue
             await self._outbox.mark_delivered(batch)
             self._limit = self._config.batch_size
             self._heartbeat_requested = False
             return len(batch)
+
+    async def _probe_receiver(self, rejection: FeedDeliveryError) -> None:
+        """Tek zarfı ayırmadan önce alıcıyı boş partiyle yoklar (sözleşme kayması koruması).
+
+        Alıcı boş partiyi de reddediyorsa (2xx dışı) ya da ulaşılamıyorsa sorun zarfta değil
+        alıcıdadır: ilk reddin durumuyla ``FeedDeliveryError`` fırlatılır, zarf kuyrukta kalır.
+        """
+        try:
+            await self._post("[]", 0)
+        except FeedDeliveryError as error:
+            if error.status is not None:
+                logger.error(
+                    "Alıcı boş partiyi de reddetti (HTTP %s): sözleşme kayması ya da bozuk "
+                    "alıcı; hiçbir zarf ayrılmadı, geri çekilinecek.",
+                    error.status,
+                )
+            raise FeedDeliveryError(
+                "Alıcı boş partiyi de reddetti; zarf ayrılmadı, alıcı bozuk sayıldı "
+                f"(HTTP {rejection.status}, yoklama HTTP {error.status or '-'}).",
+                rejection.status if error.status is not None else None,
+                1,
+            ) from None
 
     async def _set_aside(self, envelope: PendingEnvelope, status: int) -> None:
         """Alıcının kabul etmediği tek zarfı teslim edilmiş işaretler; gövdeyi loglamaz.

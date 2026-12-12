@@ -411,7 +411,9 @@ async def test_sink_ayirma_geri_cagirimini_iletir():
     sink = FeedSink(
         pool=OneRowPool(),
         config=CONFIG,
-        transport=httpx.MockTransport(lambda request: httpx.Response(422)),
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(422 if b'"p-9"' in request.content else 202)
+        ),
         on_set_aside=on_set_aside,
     )
     async with sink.running():
@@ -464,3 +466,56 @@ async def test_kalici_4xx_error_digerleri_warning_loglanir(caplog, status, level
     (record,) = [r for r in caplog.records if "gönderilemedi" in r.getMessage()]
     assert record.levelno == level
 
+
+@pytest.mark.parametrize("status", [413, 422])
+async def test_alici_bos_partiyi_de_reddederse_hicbir_sey_ayrilmaz(caplog, status):
+    """Sözleşme kayması: alıcı her şeyi reddediyorsa zarf ayrılmaz, geri çekilinir."""
+    outbox = FakeOutbox([envelope("p-1", seq=1), envelope("p-2", seq=2)])
+    calls: list[str] = []
+
+    async def on_set_aside(external_id: str, kind: str, status: int) -> None:
+        calls.append(external_id)
+
+    recorder = Recorder(status)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(recorder))
+    dispatcher = FeedDispatcher(outbox, client, CONFIG, on_set_aside=on_set_aside)
+    with caplog.at_level(logging.ERROR, logger="monitor_notify.feed.delivery"):
+        with pytest.raises(FeedDeliveryError) as info:
+            await dispatcher.run_once()
+    assert info.value.status == status
+    assert any("boş partiyi de reddetti" in r.getMessage() for r in caplog.records)
+    assert outbox.marked == [] and calls == []
+    assert len(outbox.items) == 2
+    assert recorder.bodies[-1] == {"envelopes": []}  # yoklama boş partiyle yapıldı
+
+    sleeps, sleep = recording_sleep(1)
+    with pytest.raises(Boom):
+        await run_feed_loop(dispatcher, CONFIG, sleep=sleep)
+    assert sleeps == [CONFIG.min_backoff_seconds] and outbox.marked == []
+
+
+async def test_yalnizca_bozuk_zarf_reddedilirse_yalnizca_o_ayrilir():
+    outbox = FakeOutbox([envelope("p-1", seq=1), envelope("p-2", seq=2), envelope("p-3", seq=3)])
+    requests, handler = reject_when('"p-2"', 422)
+    dispatcher = make_with(outbox, handler)
+    while outbox.items:
+        await dispatcher.run_once()
+    bodies = [json.loads(r.content) for r in requests]
+    assert {"envelopes": []} in bodies  # ayırmadan önce boş partiyle yoklandı
+    delivered = [e["external_id"] for b in bodies for e in b["envelopes"]]
+    assert "p-1" in delivered and "p-3" in delivered
+    assert sorted(outbox.marked) == ["p-1", "p-2", "p-3"]
+
+
+async def test_yoklama_aktarim_hatasinda_zarf_ayrilmaz():
+    outbox = FakeOutbox([envelope("p-1", seq=1)])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if b'"p-1"' in request.content:
+            return httpx.Response(422)
+        raise httpx.ConnectError("baglanti yok")
+
+    dispatcher = make_with(outbox, handler)
+    with pytest.raises(FeedDeliveryError) as info:
+        await dispatcher.run_once()
+    assert info.value.status is None and outbox.marked == []

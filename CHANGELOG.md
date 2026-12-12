@@ -16,6 +16,8 @@ Sürüm `1.0`'a kadar `0.x` sürümlerinde bozucu değişiklikler **BOZUCU** eti
 - `FeedSink` ve `FeedDispatcher` isteğe bağlı `on_set_aside(external_id, kind, status)`
   async geri çağırımını alır: alıcının sürekli reddettiği (422/413) ve ayrılan her zarfta
   çağrılır; çağıran admin'i uyarabilir. Geri çağırımın hatası teslimi durdurmaz.
+- Zarf ayrılmadan önce alıcı boş partiyle yoklanır; boş partiyi de reddeden alıcıda hiçbir
+  zarf ayrılmaz, geri çekilinir (sözleşme kayması bütün kuyruğu sessizce boşaltmaz).
 - `NotifyApp.alert_admins(text)`: `running()` içindeyken yönetici sohbetlerine düz metin
   gönderir (takılan kuyruk uyarısıyla aynı yol); retailer kendi uyarılarını buradan atar.
 

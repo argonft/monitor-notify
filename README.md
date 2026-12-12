@@ -86,10 +86,13 @@ okunur. Hatalar yalnızca loglanır, döngüyü durdurmaz. Heartbeat, son başar
 bu yana `heartbeat_interval` (varsayılan 600 sn) geçmediyse istek atmadan düşer.
 
 **Reddedilen zarf.** Alıcı bir partiyi 422/413 ile reddederse parti yarıya bölünür; tek
-başına yine reddedilen zarf ayrılır (teslim edilmiş sayılır) ve ERROR loglanır. Ayrılan
+başına yine reddedilen zarf ayrılır (teslim edilmiş sayılır) ve ERROR loglanır. Ayırmadan
+önce alıcı boş partiyle (`{"envelopes": []}`) yoklanır: o da reddedilirse sorun alıcıdadır
+(sözleşme kayması, bozuk alıcı); hiçbir zarf ayrılmaz, ERROR loglanır ve geri çekilinir. 401,
+403, 404 gibi kalıcı 4xx'ler de ERROR loglanır; 408, 429, 5xx ve ağ hataları WARNING. Ayrılan
 her zarf için isteğe bağlı `on_set_aside(external_id, kind, status)` async geri çağırımı
-çalışır (`FeedSink(..., on_set_aside=...)`); alıcı her şeyi reddettiğinde (sözleşme
-kayması) admin'e uyarı göndermek içindir. Geri çağırımın hatası teslimi durdurmaz.
+çalışır (`FeedSink(..., on_set_aside=...)`); ayrılan ürünler için admin'e uyarı
+göndermek içindir. Geri çağırımın hatası teslimi durdurmaz.
 
 ```python
 from monitor_notify import (
