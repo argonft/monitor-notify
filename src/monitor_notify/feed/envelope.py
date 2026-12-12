@@ -21,11 +21,22 @@ MAX_EXTERNAL_ID_LENGTH: Final = 200
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
+#: JSON sayısı olarak taşınabilecek en büyük onluk üs (float sınırı).
+_MAX_DECIMAL_EXPONENT: Final = 308
+
+
 def _decimal(value: Decimal) -> int | float | None:
-    """Decimal'i JSON sayısına çevirir: tam sayıysa int, değilse float, sonsuz/NaN ise None."""
-    if not value.is_finite():
+    """Decimal'i JSON sayısına çevirir: tam sayıysa int, değilse float.
+
+    Sonsuz/NaN ve üssü float sınırını aşan (``1e1000000`` gibi, dev bir int
+    ayırtırdı) değerler ``None`` olur; çevrilen float sonsuzsa da ``None`` döner.
+    """
+    if not value.is_finite() or abs(value.adjusted()) > _MAX_DECIMAL_EXPONENT:
         return None
-    return int(value) if value == value.to_integral_value() else float(value)
+    if value == value.to_integral_value():
+        return int(value)
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def jsonb_safe(value: Any) -> Any:

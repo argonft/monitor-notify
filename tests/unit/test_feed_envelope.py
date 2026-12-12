@@ -75,3 +75,9 @@ def test_jsonb_safe_decimal_i_json_sayisina_cevirir():
 def test_icerik_ozeti_vekil_ve_decimal_icerende_hata_vermez():
     digest = content_hash({"d": "x\ud800", "p": Decimal("9.99")})
     assert digest == content_hash({"d": "x�", "p": 9.99})
+
+
+def test_jsonb_safe_asiri_buyuk_decimal_none_olur_ve_olagan_decimal_korunur():
+    assert jsonb_safe(Decimal("1e1000000")) is None
+    assert jsonb_safe(Decimal("1e400")) is None
+    assert jsonb_safe(Decimal("9.99")) == 9.99
